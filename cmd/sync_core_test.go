@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestDetectKindsSinglePassParity(t *testing.T) {
@@ -87,7 +90,7 @@ func TestSyncMultiRepoGroupedClonesOncePerRepoRef(t *testing.T) {
 
 	cloneCounts := make(map[string]int)
 	prevClone := testSyncClone
-	testSyncClone = func(repo, ref string) (string, error) {
+	testSyncClone = func(_ context.Context, repo, ref string) (string, error) {
 		cloneCounts[repo+"@"+ref]++
 		dst := t.TempDir()
 		src := repoA
@@ -339,4 +342,115 @@ func TestInstallLocalBatchPreservesPreviouslyTrackedOnMidBatchFailure(t *testing
 	if _, ok := findConfigResource(reloaded, KindSkill, "first"); !ok {
 		t.Fatalf("earlier succeeded resource \"first\" was not flushed to sage.yaml")
 	}
+}
+
+// TestSyncRemoteTimeoutSkipsStalledSource pins the per-source budget: a fetch
+// that never answers is cut off, reported, and skipped, and the sources that
+// come after it still sync in the same run.
+func TestSyncRemoteTimeoutSkipsStalledSource(t *testing.T) {
+	agents := setupTestAgentsDir(t)
+
+	fast := t.TempDir()
+	mkFile(t, fast, "skills/s3/SKILL.md", "---\nname: s3\ndescription: s3\n---\n")
+	mkFile(t, fast, "skills/s4/SKILL.md", "---\nname: s4\ndescription: s4\n---\n")
+
+	cfg := &Config{
+		SchemaVersion: CurrentSchemaVersion,
+		Skills: []Resource{
+			{Name: "s1", Repo: "https://example.com/stalled", Path: "skills/s1"},
+			{Name: "s2", Repo: "https://example.com/stalled", Path: "skills/s2"},
+			{Name: "s3", Repo: "https://example.com/fast", Path: "skills/s3"},
+			{Name: "s4", Repo: "https://example.com/fast", Path: "skills/s4"},
+		},
+	}
+	if err := cfg.Save(agents); err != nil {
+		t.Fatal(err)
+	}
+
+	prevClone := testSyncClone
+	testSyncClone = func(ctx context.Context, repo, ref string) (string, error) {
+		if repo == "https://example.com/stalled" {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		dst := t.TempDir()
+		if err := copyDir(fast, dst); err != nil {
+			return "", err
+		}
+		return dst, nil
+	}
+	t.Cleanup(func() { testSyncClone = prevClone })
+
+	start := time.Now()
+	stdout, stderr, runErr := runCLI(t, "sync", "--remote-timeout", "250ms")
+	elapsed := time.Since(start)
+
+	if runErr == nil {
+		t.Fatal("sync succeeded despite a stalled source, want the fetch failure reported")
+	}
+	if !strings.Contains(runErr.Error(), "2 resource(s) failed to sync") {
+		t.Errorf("error = %v, want both stalled resources counted", runErr)
+	}
+	out := stdout + stderr
+	if !strings.Contains(out, "--remote-timeout") {
+		t.Errorf("stalled source skip not reported in output:\n%s", out)
+	}
+	for _, rel := range []string{"skills/s3/SKILL.md", "skills/s4/SKILL.md"} {
+		if _, err := os.Stat(filepath.Join(agents, rel)); err != nil {
+			t.Errorf("later source did not sync %s: %v", rel, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(agents, "skills/s1/SKILL.md")); err == nil {
+		t.Error("stalled source installed s1, want it skipped")
+	}
+	// The cut-off must come from the budget, not from a wait that never ends.
+	if elapsed > 30*time.Second {
+		t.Errorf("sync took %s, want the 250ms budget to cut the stalled source", elapsed)
+	}
+}
+
+// TestSyncRejectsNonPositiveRemoteTimeout pins the budget's validation: an
+// unusable value is a usage error naming where it came from, never a silent
+// fall back to the default that would let a slow source hold the run again.
+func TestSyncRejectsNonPositiveRemoteTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  string
+		want string
+	}{
+		{name: "flag zero", args: []string{"sync", "--remote-timeout=0s"}, want: "--remote-timeout must be a positive duration"},
+		{name: "flag negative", args: []string{"sync", "--remote-timeout=-5s"}, want: "--remote-timeout must be a positive duration"},
+		{name: "env zero", args: []string{"sync"}, env: "0", want: "SAGE_REMOTE_TIMEOUT must be a positive duration"},
+		{name: "env unparsable", args: []string{"sync"}, env: "soon", want: "SAGE_REMOTE_TIMEOUT must be a positive duration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.env != "" {
+				t.Setenv("SAGE_REMOTE_TIMEOUT", tc.env)
+			}
+			_, _, err := runCLI(t, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to name %q", err, tc.want)
+			}
+			if got := ClassifyError(t.Context(), err); got.ExitCode != ExitUsage {
+				t.Errorf("exit code = %d (%s), want %d", got.ExitCode, got.Code, ExitUsage)
+			}
+		})
+	}
+
+	// A usable value, from either source, still runs the sync.
+	t.Run("positive flag accepted", func(t *testing.T) {
+		agents := setupTestAgentsDir(t)
+		src := t.TempDir()
+		mkFile(t, src, "skills/local-one/SKILL.md", "---\nname: local-one\ndescription: l\n---\n")
+		cfg := &Config{SchemaVersion: CurrentSchemaVersion, Skills: []Resource{
+			{Name: "local-one", LocalPath: src, Path: "skills/local-one"},
+		}}
+		if err := cfg.Save(agents); err != nil {
+			t.Fatal(err)
+		}
+		if _, stderr, err := runCLI(t, "sync", "--remote-timeout=90s"); err != nil {
+			t.Fatalf("sync with a positive --remote-timeout failed: %v\n%s", err, stderr)
+		}
+	})
 }

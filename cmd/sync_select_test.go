@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,7 +37,7 @@ func selectCountingClone(t *testing.T) *int {
 	t.Helper()
 	clones := new(int)
 	prev := testSyncClone
-	testSyncClone = func(repo, ref string) (string, error) {
+	testSyncClone = func(_ context.Context, repo, ref string) (string, error) {
 		*clones++
 		return cloneRepo(repo, ref)
 	}

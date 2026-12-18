@@ -79,7 +79,7 @@ func (s syncPlanSummary) Drift() bool {
 // testPreviewClone lets tests observe the temp directory cloneRepo hands back,
 // so they can assert preview leaves no clone residue behind. It follows the
 // testSwapHook / testCopyFileHook convention used elsewhere in this package.
-var testPreviewClone func(repo, ref string) (string, error)
+var testPreviewClone func(ctx context.Context, repo, ref string) (string, error)
 
 func localPreviewSource(r Resource) (string, string, error) {
 	resolved, err := resolveLocalPath(r.LocalPath)
@@ -283,9 +283,9 @@ func buildSyncPlanContext(ctx context.Context, agentsDir string, cfg *Config, fi
 		groups[k] = append(groups[k], e)
 	}
 
-	cloneFn := func(repo, ref string, paths []string) (string, error) {
+	cloneFn := func(ctx context.Context, repo, ref string, paths []string) (string, error) {
 		if testPreviewClone != nil {
-			return testPreviewClone(repo, ref)
+			return testPreviewClone(ctx, repo, ref)
 		}
 		return cloneRepoPathsContext(ctx, repo, ref, paths)
 	}
@@ -299,17 +299,26 @@ func buildSyncPlanContext(ctx context.Context, agentsDir string, cfg *Config, fi
 		for _, e := range groups[k] {
 			paths = append(paths, e.res.Path)
 		}
-		tmpDir, err := cloneFn(k.repo, k.ref, paths)
+		// One slow source must not hold the whole preview, so each clone runs
+		// under the same per-source budget a sync gives it; a source past the
+		// budget is reported as failed and the rest of the plan still prints.
+		sourceCtx, cancelSource := context.WithTimeout(ctx, syncRemoteTimeout)
+		tmpDir, err := cloneFn(sourceCtx, k.repo, k.ref, paths)
+		cancelSource()
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, summary, err
+			if ctx.Err() != nil {
+				return nil, summary, ctx.Err()
+			}
+			cloneErr := redactError(err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				cloneErr = remoteTimeoutSkipError()
 			}
 			for _, e := range groups[k] {
 				entries = append(entries, syncPlanEntry{
 					Kind:   e.kind,
 					Name:   e.res.Name,
 					Source: source,
-					Err:    redactError(err),
+					Err:    cloneErr,
 				})
 				summary.Failed++
 			}

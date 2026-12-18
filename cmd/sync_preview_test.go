@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -621,7 +622,7 @@ func TestSyncPreviewDoesNotMutate(t *testing.T) {
 
 	var cloneDirs []string
 	prevHook := testPreviewClone
-	testPreviewClone = func(repo, ref string) (string, error) {
+	testPreviewClone = func(_ context.Context, repo, ref string) (string, error) {
 		dir, err := cloneRepo(repo, ref)
 		cloneDirs = append(cloneDirs, dir)
 		return dir, err
@@ -746,4 +747,64 @@ func previewHashFile(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// TestSyncPreviewRemoteTimeoutSkipsStalledSource pins the per-source budget on
+// the read-only path: a preview clone that never answers is cut off, reported
+// as a failed entry, and the remaining sources are still inspected.
+func TestSyncPreviewRemoteTimeoutSkipsStalledSource(t *testing.T) {
+	agentsDir := t.TempDir()
+	fx := newPreviewGitFixture(t)
+	fx.write("skill-a/SKILL.md", fmt.Sprintf(previewSkillManifest, "skill-a", "one"))
+	fx.write("skill-b/SKILL.md", fmt.Sprintf(previewSkillManifest, "skill-b", "one"))
+	previewInstall(t, agentsDir, fx.dir, "skill-a", "skill-a", KindSkill)
+	previewInstall(t, agentsDir, fx.dir, "skill-b", "skill-b", KindSkill)
+
+	cfg := &Config{SchemaVersion: CurrentSchemaVersion, Skills: []Resource{
+		{Name: "stalled-1", Repo: "https://example.com/stalled", Path: "s1"},
+		{Name: "stalled-2", Repo: "https://example.com/stalled", Path: "s2"},
+		{Name: "skill-a", Repo: fx.dir, Path: "skill-a"},
+		{Name: "skill-b", Repo: fx.dir, Path: "skill-b"},
+	}}
+	if err := cfg.Save(agentsDir); err != nil {
+		t.Fatal(err)
+	}
+
+	prevHook := testPreviewClone
+	testPreviewClone = func(ctx context.Context, repo, ref string) (string, error) {
+		if repo == "https://example.com/stalled" {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return cloneRepo(repo, ref)
+	}
+	t.Cleanup(func() { testPreviewClone = prevHook })
+
+	start := time.Now()
+	out, stderr, err := runCLI(t, "--agents-dir", agentsDir, "sync", "--preview", "--json", "--remote-timeout=250ms")
+	elapsed := time.Since(start)
+
+	if err == nil || !strings.Contains(err.Error(), "2 resource(s) failed to preview") {
+		t.Fatalf("preview error = %v (stderr=%s)\n%s", err, stderr, out)
+	}
+	if elapsed > 30*time.Second {
+		t.Errorf("preview took %s, want the 250ms budget to cut the stalled source", elapsed)
+	}
+	var report syncPreviewJSONOutput
+	if jerr := json.Unmarshal([]byte(out), &report); jerr != nil {
+		t.Fatalf("preview JSON: %v\n%s", jerr, out)
+	}
+	if report.Summary.Failed != 2 || report.Summary.Identical != 2 {
+		t.Errorf("summary = %+v, want 2 failed and 2 identical", report.Summary)
+	}
+	for _, e := range report.Entries {
+		switch {
+		case strings.HasPrefix(e.Name, "stalled-"):
+			if !strings.Contains(e.Error, "--remote-timeout") {
+				t.Errorf("entry %s error = %q, want the budget named", e.Name, e.Error)
+			}
+		case e.Error != "":
+			t.Errorf("entry %s failed after the stalled source: %s", e.Name, e.Error)
+		}
+	}
 }
