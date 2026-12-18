@@ -14,12 +14,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-git/go-git/v5"
-	gitconfig "github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing"
-	gitobject "github.com/go-git/go-git/v5/plumbing/object"
-	"github.com/go-git/go-git/v5/plumbing/transport"
-	"github.com/go-git/go-git/v5/storage/memory"
+	"github.com/go-git/go-git/v6"
+	gitconfig "github.com/go-git/go-git/v6/config"
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/client"
+	gitobject "github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v6/storage/memory"
 )
 
 // ResourceKind identifies the type of a .agents resource.
@@ -34,7 +34,7 @@ const (
 )
 
 func isCommitSHA(s string) bool {
-	if len(s) != 40 {
+	if len(s) != 40 && len(s) != 64 {
 		return false
 	}
 	for _, c := range s {
@@ -390,7 +390,7 @@ func cloneRepoPathsContext(ctx context.Context, repo, ref string, paths []string
 	})
 	listCtx, cancelList := context.WithTimeout(ctx, cloneTimeout)
 	remoteRefs, listErr := rem.ListContext(listCtx, &git.ListOptions{
-		Auth: auth,
+		ClientOptions: auth,
 	})
 	cancelList()
 	if ctx.Err() != nil {
@@ -471,7 +471,7 @@ func cloneRepoPathsContext(ctx context.Context, repo, ref string, paths []string
 		if hash.IsZero() {
 			return "", notFoundErrorf("no branch, tag, or commit named %q in %s", ref, redactURL(repo))
 		}
-		tmpDir, err := cloneToTemp(ctx, repo, &git.CloneOptions{Auth: auth}, "", false)
+		tmpDir, err := cloneToTemp(ctx, repo, &git.CloneOptions{ClientOptions: auth}, "", false)
 		if err != nil {
 			return "", err
 		}
@@ -545,13 +545,13 @@ func checkoutPinnedCommit(dir string, hash plumbing.Hash) error {
 
 // shallowCloneOptions is the minimum fetch for a pinned branch or tag, or for
 // the default branch when ref is empty: one commit, one branch, no tags.
-func shallowCloneOptions(ref plumbing.ReferenceName, auth transport.AuthMethod) *git.CloneOptions {
+func shallowCloneOptions(ref plumbing.ReferenceName, auth []client.Option) *git.CloneOptions {
 	return &git.CloneOptions{
 		ReferenceName: ref,
 		SingleBranch:  true,
 		Depth:         1,
 		Tags:          git.NoTags,
-		Auth:          auth,
+		ClientOptions: auth,
 	}
 }
 
@@ -563,7 +563,7 @@ const cloneTempPattern = "sage-clone-*"
 // those name sub-paths of the repo and the system git can serve a blobless
 // sparse partial clone; any sparse failure falls back to the full shallow clone
 // against the same ref, which is what every caller got before.
-func cloneResolved(ctx context.Context, repo string, auth transport.AuthMethod, ref plumbing.ReferenceName, paths []string, canFallback bool) (string, error) {
+func cloneResolved(ctx context.Context, repo string, auth []client.Option, ref plumbing.ReferenceName, paths []string, canFallback bool) (string, error) {
 	patterns, perr := sparsePatterns(paths)
 	if perr != nil {
 		noteSparseFallback(perr)
@@ -599,7 +599,7 @@ func cloneToTemp(ctx context.Context, repo string, opts *git.CloneOptions, fallb
 	// tripped guard, and a test that swaps the seam must not race its read.
 	clone := plainCloneContext
 	go func() {
-		_, err := clone(guard.ctx, tmpDir, false, &cloneOpts)
+		_, err := clone(guard.ctx, tmpDir, &cloneOpts)
 		result <- err
 	}()
 
@@ -756,7 +756,7 @@ func resolveLatestTagContext(ctx context.Context, repo string) (string, error) {
 
 // listRemoteTagsContext returns the short names of every tag advertised by the remote,
 // folding peeled ("^{}") duplicates away.
-func listRemoteTagsContext(ctx context.Context, repo string, auth transport.AuthMethod) ([]string, error) {
+func listRemoteTagsContext(ctx context.Context, repo string, auth []client.Option) ([]string, error) {
 	rem := git.NewRemote(memory.NewStorage(), &gitconfig.RemoteConfig{
 		Name: "origin",
 		URLs: []string{repo},
@@ -765,7 +765,7 @@ func listRemoteTagsContext(ctx context.Context, repo string, auth transport.Auth
 	// context: the parent staying alive is what tells a budget trip from a cancel.
 	listCtx, cancel := context.WithTimeout(ctx, cloneTimeout)
 	defer cancel()
-	refs, err := rem.ListContext(listCtx, &git.ListOptions{Auth: auth})
+	refs, err := rem.ListContext(listCtx, &git.ListOptions{ClientOptions: auth})
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -870,7 +870,7 @@ func (a semver) compare(b semver) int {
 // newestTagByCommitDateContext is the fallback ordering for repositories whose tags are
 // not semantic versions: it fetches the tags into memory and returns the one
 // pointing at the most recent commit.
-func newestTagByCommitDateContext(ctx context.Context, repo string, auth transport.AuthMethod, names []string) (string, error) {
+func newestTagByCommitDateContext(ctx context.Context, repo string, auth []client.Option, names []string) (string, error) {
 	want := make(map[string]bool, len(names))
 	for _, n := range names {
 		want[n] = true
@@ -884,8 +884,8 @@ func newestTagByCommitDateContext(ctx context.Context, repo string, auth transpo
 	fetchCtx, cancel := context.WithTimeout(ctx, cloneTimeout)
 	defer cancel()
 	err := rem.FetchContext(fetchCtx, &git.FetchOptions{
-		Auth:     auth,
-		RefSpecs: []gitconfig.RefSpec{"+refs/tags/*:refs/tags/*"},
+		ClientOptions: auth,
+		RefSpecs:      []gitconfig.RefSpec{"+refs/tags/*:refs/tags/*"},
 	})
 	if ctx.Err() != nil {
 		return "", ctx.Err()

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/object"
 )
 
 // cloneFixture is a local repo with three linear commits, two tags, and one
@@ -218,7 +218,7 @@ func wedgedClone(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})
 	prev := plainCloneContext
-	plainCloneContext = func(context.Context, string, bool, *git.CloneOptions) (*git.Repository, error) {
+	plainCloneContext = func(context.Context, string, *git.CloneOptions) (*git.Repository, error) {
 		close(started)
 		<-release
 		return nil, errors.New("released")
@@ -344,7 +344,7 @@ func TestCloneParentCancelAbortsWedgedTransfer(t *testing.T) {
 func cancellationEchoClone(t *testing.T) {
 	t.Helper()
 	prev := plainCloneContext
-	plainCloneContext = func(ctx context.Context, _ string, _ bool, _ *git.CloneOptions) (*git.Repository, error) {
+	plainCloneContext = func(ctx context.Context, _ string, _ *git.CloneOptions) (*git.Repository, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}

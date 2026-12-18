@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v6/plumbing/transport"
 )
 
 // --- Item 1: Stream separation (stdout = data, stderr = progress/logs/errors) ---
