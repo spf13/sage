@@ -78,7 +78,8 @@ sage import bootstrap.json --preview
 | **Codex** | Mirrors `AGENTS.md` → `~/.codex/AGENTS.md` and `commands/*.md` → `~/.codex/commands/`. | Automatic when `~/.codex` exists. |
 | **OMP (Oh-My-Pi)** | Links `~/.omp/agent/skills` → `~/.agents/skills`, mirrors `AGENTS.md` → `~/.omp/agent/RULES.md`, `omp/agents/*.md`, `omp/config.yml`, `omp/models.yml`, `commands/*.md`, and `mcp/<host>.json` → `~/.omp/agent/mcp.json`. | Automatic when `~/.omp/agent` or `~/.agents/omp` exists. |
 | **OpenCode** | Mirrors `commands/*.md` → `~/.config/opencode/commands/`. | Automatic when `~/.config/opencode` exists. |
-| **GitHub Copilot / Cursor / Warp** | Files live in standard `~/.agents/` or `./.agents/`. | Point your tool rules (e.g. `.github/copilot-instructions.md`) at `~/.agents/skills/`. |
+| **GitHub Copilot CLI** | Mirrors `AGENTS.md` → `~/.copilot/copilot-instructions.md`. | Automatic when `~/.copilot` exists. |
+| **Cursor / Warp** | Files live in standard `~/.agents/` or `./.agents/`. | Point your tool rules at `~/.agents/skills/`. |
 
 Any `--agents-dir` other than `~/.agents` (including `--local`) writes **only** inside that directory and never touches host harness directories (except `./.claude/skills` when using `sage profile use` inside a project).
 
@@ -206,7 +207,7 @@ When `~/.agents/` is synced globally, optional subdirectories enable cross-harne
 
 | Source under `~/.agents/` | Synced destination |
 |---|---|
-| `AGENTS.md` | `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, `~/.codex/AGENTS.md`, `~/.omp/agent/RULES.md` |
+| `AGENTS.md` | `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, `~/.codex/AGENTS.md`, `~/.copilot/copilot-instructions.md`, `~/.omp/agent/RULES.md` |
 | `commands/*.md` | `~/.claude/commands/`, `~/.codex/commands/`, `~/.omp/agent/commands/`, `~/.config/opencode/commands/` (tracked by `.sage-commands.json`) |
 | `rules/*.md` | `~/.claude/rules/` (`paths:` frontmatter) and `~/.gemini/config/plugins/<plugin>/rules/` (`trigger: glob`, tracked by `.sage-rules.json`) |
 | `claude/agents/*.md` | `~/.claude/agents/` |

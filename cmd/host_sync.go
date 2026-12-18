@@ -341,6 +341,12 @@ func syncHostHarnessesContext(ctx context.Context, agentsDir string, out io.Writ
 				return err
 			}
 		}
+		copilotDir := filepath.Join(home, ".copilot")
+		if dirExists(copilotDir) {
+			if err := writeFileAtomic(filepath.Join(copilotDir, "copilot-instructions.md"), data, fileMode); err != nil {
+				return err
+			}
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		warn("skipping %s: %v", agentsMDPath, err)
 	}

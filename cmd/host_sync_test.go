@@ -166,6 +166,10 @@ func TestInvertedSymlinkRepairAndHostHarnessSync(t *testing.T) {
 	if err := os.MkdirAll(codexDir, 0755); err != nil {
 		t.Fatal(err)
 	}
+	copilotDir := filepath.Join(home, ".copilot")
+	if err := os.MkdirAll(copilotDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 
 	// Create inverted symlinks: ~/.agents/skills -> ~/.omp/agent/skills and ~/.gemini/config/skills -> ~/.omp/agent/skills
 	agentsSkills := filepath.Join(agentsDir, "skills")
@@ -233,12 +237,13 @@ func TestInvertedSymlinkRepairAndHostHarnessSync(t *testing.T) {
 		t.Errorf("expected skill alpha to be reachable via ~/.omp/agent/skills: %v", err)
 	}
 
-	// 2. Verify AGENTS.md propagated to RULES.md, GEMINI.md, CLAUDE.md, and Codex's AGENTS.md
+	// 2. Verify AGENTS.md propagated to RULES.md, GEMINI.md, CLAUDE.md, Codex's AGENTS.md, and Copilot's instructions
 	for _, dst := range []string{
 		filepath.Join(ompAgentDir, "RULES.md"),
 		filepath.Join(home, ".gemini", "GEMINI.md"),
 		filepath.Join(claudeDir, "CLAUDE.md"),
 		filepath.Join(codexDir, "AGENTS.md"),
+		filepath.Join(copilotDir, "copilot-instructions.md"),
 	} {
 		got, err := os.ReadFile(dst)
 		if err != nil {
