@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -12,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/filemode"
-	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/filemode"
+	"github.com/go-git/go-git/v6/plumbing/object"
 )
 
 func TestParseGitHubTreeURL(t *testing.T) {
@@ -1652,6 +1653,58 @@ func TestCloneRepoLocalPath(t *testing.T) {
 	}
 }
 
+// TestCloneRepoSHA256 covers a repository whose object format is SHA-256:
+// go-git v5 rejected the 64-character commit IDs GitHub advertises for such
+// repositories ("no space after hash"), so both the default-branch clone and
+// a pinned 64-character commit must work end to end.
+func TestCloneRepoSHA256(t *testing.T) {
+	gitBin := requireSystemGit(t)
+	src := t.TempDir()
+	if out, err := exec.Command(gitBin, "init", "--quiet", "--object-format=sha256", "-b", "main", src).CombinedOutput(); err != nil {
+		t.Skipf("system git cannot create a SHA-256 repository: %v\n%s", err, out)
+	}
+	runGitCmd(t, src, gitBin, "config", "user.name", "tester")
+	runGitCmd(t, src, gitBin, "config", "user.email", "tester@example.com")
+	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("---\nname: demo-sha256\n---\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, src, gitBin, "add", "SKILL.md")
+	runGitCmd(t, src, gitBin, "commit", "--quiet", "-m", "sha256 content")
+	head := strings.TrimSpace(runGitCmd(t, src, gitBin, "rev-parse", "HEAD"))
+	if len(head) != 64 {
+		t.Fatalf("HEAD = %q, want a 64-character SHA-256 commit ID", head)
+	}
+
+	// A file:// URL forces the upload-pack protocol, like a remote clone.
+	url := filterBareRepo(t, src)
+
+	dir, err := cloneRepo(url, "")
+	if err != nil {
+		t.Fatalf("cloneRepo(default): %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	data, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "demo-sha256") {
+		t.Fatalf("default clone content = %q", data)
+	}
+
+	dirPinned, err := cloneRepo(url, head)
+	if err != nil {
+		t.Fatalf("cloneRepo(pinned SHA-256 commit): %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dirPinned) })
+	dataPinned, err := os.ReadFile(filepath.Join(dirPinned, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dataPinned), "demo-sha256") {
+		t.Fatalf("pinned clone content = %q", dataPinned)
+	}
+}
+
 // execFixtureRepo commits an executable script and returns the repository path,
 // the commit hash, and the hash of the script blob.
 func execFixtureRepo(t *testing.T) (dir string, commit, blob plumbing.Hash) {
@@ -1707,7 +1760,7 @@ func TestCheckoutPinnedCommitToleratesDirtyWorktree(t *testing.T) {
 	src, commit, _ := execFixtureRepo(t)
 
 	cloneDir := filepath.Join(t.TempDir(), "clone")
-	if _, err := git.PlainClone(cloneDir, false, &git.CloneOptions{URL: src}); err != nil {
+	if _, err := git.PlainClone(cloneDir, &git.CloneOptions{URL: src}); err != nil {
 		t.Fatalf("PlainClone: %v", err)
 	}
 	script := filepath.Join(cloneDir, "run.sh")
@@ -2446,14 +2499,17 @@ func TestHasCredentialsIgnoresNonSecretAtSigns(t *testing.T) {
 	}
 }
 
-// TestIsCommitSHAAcceptsOnlySHA1 pins the hash length go-git's plumbing supports.
-func TestIsCommitSHAAcceptsOnlySHA1(t *testing.T) {
-	sha1 := strings.Repeat("a", 40)
-	if !isCommitSHA(sha1) {
+// TestIsCommitSHAAcceptsSHA1AndSHA256 pins the hash lengths go-git v6
+// supports: 40 hex for SHA-1 repositories, 64 for SHA-256 ones.
+func TestIsCommitSHAAcceptsSHA1AndSHA256(t *testing.T) {
+	if !isCommitSHA(strings.Repeat("a", 40)) {
 		t.Errorf("isCommitSHA(40 hex) = false, want true")
 	}
-	if isCommitSHA(strings.Repeat("a", 64)) {
-		t.Errorf("isCommitSHA(64 hex) = true, want false: plumbing.Hash is SHA-1 only")
+	if !isCommitSHA(strings.Repeat("a", 64)) {
+		t.Errorf("isCommitSHA(64 hex) = false, want true")
+	}
+	if isCommitSHA(strings.Repeat("a", 63)) {
+		t.Errorf("isCommitSHA(63 hex) = true, want false")
 	}
 }
 

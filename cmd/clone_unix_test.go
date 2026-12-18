@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v6/plumbing"
 )
 
 func TestSpecialFileRejected_FIFO(t *testing.T) {
