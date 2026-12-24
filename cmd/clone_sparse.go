@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v6/plumbing"
 )
 
 // sparseCheckoutMinVersion is the oldest git that supports both a blobless

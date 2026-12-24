@@ -10,8 +10,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/go-git/go-git/v5/plumbing/transport"
-	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
+	"github.com/go-git/go-git/v6/plumbing/client"
+	"github.com/go-git/go-git/v6/plumbing/transport"
+	githttp "github.com/go-git/go-git/v6/plumbing/transport/http"
 )
 
 var githubTreeRe = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/tree/([^/]+)/(.+)$`)
@@ -378,13 +379,13 @@ func resolveGitHubTokenContext(ctx context.Context) string {
 	return ""
 }
 
-func gitAuthForRepoContext(ctx context.Context, repo string) transport.AuthMethod {
+func gitAuthForRepoContext(ctx context.Context, repo string) []client.Option {
 	if strings.HasPrefix(repo, "https://github.com/") {
 		if token := resolveGitHubTokenContext(ctx); token != "" {
-			return &githttp.BasicAuth{
+			return []client.Option{client.WithHTTPAuth(&githttp.BasicAuth{
 				Username: "x-access-token",
 				Password: token,
-			}
+			})}
 		}
 	}
 	return nil
