@@ -481,7 +481,8 @@ func seedCatalogFromActive(baseAgentsDir string, cfg *Config) error {
 // 1. <globalDir>/catalog/<subDir(kind)>/<name>
 // 2. <globalDir>/<subDir(kind)>/<name>
 // 3. r.LocalPath + r.Path
-func resolveCatalogResourceSource(globalDir string, kind ResourceKind, r Resource) (string, error) {
+// localPaths may be nil, in which case r.LocalPath is resolved fresh.
+func resolveCatalogResourceSource(globalDir string, kind ResourceKind, r Resource, localPaths map[string]string) (string, error) {
 	catPath, err := containedResourceDestination(catalogRoot(globalDir), kind, r.Name)
 	if err == nil {
 		if _, serr := os.Stat(catPath); serr == nil {
@@ -495,7 +496,7 @@ func resolveCatalogResourceSource(globalDir string, kind ResourceKind, r Resourc
 		}
 	}
 	if r.LocalPath != "" {
-		resolved, lerr := resolveLocalPath(r.LocalPath)
+		resolved, lerr := resolveLocalPathCached(r.LocalPath, localPaths)
 		if lerr == nil && resolved != "" {
 			src := resolved
 			if r.Path != "" && r.Path != "." {
@@ -546,7 +547,7 @@ func planProfileActivation(globalDir string, cfg *Config) (ProfileUseReport, []p
 			}
 			catSrc, _ := containedResourceDestination(catalogRoot(globalDir), kind, r.Name)
 			if _, serr := os.Stat(catSrc); serr != nil {
-				if resolved, rerr := resolveCatalogResourceSource(globalDir, kind, r); rerr == nil {
+				if resolved, rerr := resolveCatalogResourceSource(globalDir, kind, r, nil); rerr == nil {
 					catSrc = resolved
 				}
 			}
@@ -732,6 +733,7 @@ func executeLocalProfileUse(globalDir string, globalCfg *Config, localAgentsDir 
 
 	previouslyManaged := readProfileManagedMarker(absLocalDir)
 	var nextManaged []string
+	localPaths := make(map[string]string)
 
 	// 1. Link desired resources.
 	for _, kind := range allResourceKinds {
@@ -739,7 +741,7 @@ func executeLocalProfileUse(globalDir string, globalCfg *Config, localAgentsDir 
 			key := string(kind) + ":" + r.Name
 			nextManaged = append(nextManaged, key)
 
-			src, serr := resolveCatalogResourceSource(globalDir, kind, r)
+			src, serr := resolveCatalogResourceSource(globalDir, kind, r, localPaths)
 			if serr != nil {
 				// A single unavailable source must never fail the whole switch:
 				// the other resources are still worth materializing.

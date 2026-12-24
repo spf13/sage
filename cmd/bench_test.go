@@ -226,3 +226,19 @@ func BenchmarkProfileUse400Skills(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkRewriteSkillManifestName400(b *testing.B) {
+	manifests := make([][]byte, 400)
+	for i := range manifests {
+		name := fmt.Sprintf("skill-%04d", i)
+		manifests[i] = fmt.Appendf(nil, "---\nname: %s\ndescription: Benchmark skill %d\n---\n# %s\nInstructions.\n", name, i, name)
+	}
+	b.ResetTimer()
+	for b.Loop() {
+		for _, data := range manifests {
+			if _, _, err := rewriteSkillManifestName(data); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}

@@ -808,3 +808,81 @@ func TestSyncPreviewRemoteTimeoutSkipsStalledSource(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalPreviewStatusRejectsBrokenSymlinks(t *testing.T) {
+	pv := resolvedTempDir(t)
+
+	// Repro A: relative symlink inside a symlinked agentsDir matches cleanSrc
+	// lexically, while the kernel resolves ".." from the physical parent (ENOENT).
+	physAgents := filepath.Join(pv, "deep", "a", "b", "c", "agents")
+	physSkills := filepath.Join(physAgents, "skills")
+	if err := os.MkdirAll(physSkills, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcAlpha := filepath.Join(pv, "src", "alpha")
+	if err := os.MkdirAll(srcAlpha, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symAgents := filepath.Join(pv, "sym-agents")
+	if err := os.Symlink(physAgents, symAgents); err != nil {
+		t.Skipf("symlink creation not supported: %v", err)
+	}
+	if err := os.Symlink(filepath.Join("..", "..", "src", "alpha"), filepath.Join(physSkills, "rel-broken-lexical")); err != nil {
+		t.Skipf("symlink creation not supported: %v", err)
+	}
+
+	status, err := localPreviewStatus(symAgents, KindSkill, Resource{Name: "rel-broken-lexical"}, srcAlpha)
+	if err == nil || !strings.Contains(err.Error(), "broken symlink at ") {
+		t.Fatalf("Repro A: got (status=%q, err=%v), want broken symlink error", status, err)
+	}
+
+	// Repro B: src contains symlink/.. that exists physically; cand points to the
+	// lexically cleaned path which does not exist.
+	realSibling := filepath.Join(pv, "deep", "a", "b", "real-sibling")
+	if err := os.MkdirAll(realSibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jump := filepath.Join(pv, "jump")
+	if err := os.Symlink(filepath.Join(pv, "deep", "a", "b", "c"), jump); err != nil {
+		t.Skipf("symlink creation not supported: %v", err)
+	}
+	sep := string(filepath.Separator)
+	srcViaJump := jump + sep + ".." + sep + "real-sibling"
+	cleanedMissing := filepath.Join(pv, "real-sibling")
+	if err := os.Symlink(cleanedMissing, filepath.Join(physSkills, "abs-broken-clean")); err != nil {
+		t.Skipf("symlink creation not supported: %v", err)
+	}
+
+	status, err = localPreviewStatus(physAgents, KindSkill, Resource{Name: "abs-broken-clean"}, srcViaJump)
+	if err == nil || !strings.Contains(err.Error(), "broken symlink at ") {
+		t.Fatalf("Repro B: got (status=%q, err=%v), want broken symlink error", status, err)
+	}
+
+	// Control C: exact raw absolute target == src reports live.
+	if err := os.Symlink(srcAlpha, filepath.Join(physSkills, "abs-live")); err != nil {
+		t.Skipf("symlink creation not supported: %v", err)
+	}
+	if status, err := localPreviewStatus(physAgents, KindSkill, Resource{Name: "abs-live"}, srcAlpha); err != nil || status != syncPlanLive {
+		t.Fatalf("Control C: got (status=%q, err=%v), want (%q, nil)", status, err, syncPlanLive)
+	}
+
+	// Control D: valid relative target matching src reports live.
+	relToAlpha, err := filepath.Rel(physSkills, srcAlpha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relToAlpha, filepath.Join(physSkills, "rel-live")); err != nil {
+		t.Skipf("symlink creation not supported: %v", err)
+	}
+	if status, err := localPreviewStatus(physAgents, KindSkill, Resource{Name: "rel-live"}, srcAlpha); err != nil || status != syncPlanLive {
+		t.Fatalf("Control D: got (status=%q, err=%v), want (%q, nil)", status, err, syncPlanLive)
+	}
+
+	// Control E: valid symlink pointing to a different existing target reports changed.
+	if err := os.Symlink(realSibling, filepath.Join(physSkills, "abs-changed")); err != nil {
+		t.Skipf("symlink creation not supported: %v", err)
+	}
+	if status, err := localPreviewStatus(physAgents, KindSkill, Resource{Name: "abs-changed"}, srcAlpha); err != nil || status != syncPlanChanged {
+		t.Fatalf("Control E: got (status=%q, err=%v), want (%q, nil)", status, err, syncPlanChanged)
+	}
+}

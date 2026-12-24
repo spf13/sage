@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/spf13/pathologize"
 )
 
 func TestValidateResourceName(t *testing.T) {
@@ -128,6 +131,104 @@ func TestCanonicalResourceNameCollision(t *testing.T) {
 				t.Errorf("expected collision between %q (canonical: %q) and %q (canonical: %q)", tt.a, ca, tt.b, cb)
 			}
 		})
+	}
+}
+
+// TestIsTriviallyCleanPortableNameParity pins the fast-path contract: every
+// name the predicate accepts must survive pathologize.Clean unchanged, so the
+// predicate can only ever skip work, never change a result.
+func TestIsTriviallyCleanPortableNameParity(t *testing.T) {
+	check := func(s string) {
+		t.Helper()
+		if !isTriviallyCleanPortableName(s) {
+			return
+		}
+		if got := pathologize.Clean(s); got != s {
+			t.Errorf("isTriviallyCleanPortableName(%q) = true, but pathologize.Clean gives %q", s, got)
+		}
+		if _, err := validateResourceName(s); err != nil {
+			t.Errorf("validateResourceName(%q) rejected an accepted name: %v", s, err)
+		}
+	}
+
+	// Boundaries of the accepted 5..255-byte window, and lengths beyond it.
+	for n := range 301 {
+		check(strings.Repeat("a", n))
+		check("a" + strings.Repeat("B", n))
+		check(strings.Repeat("-", n))
+		check(strings.Repeat("9", n) + "_Z")
+	}
+
+	// Every ASCII byte, alone and inside an otherwise-clean name: the second
+	// form covers the 5+ byte window where a lone byte cannot reach it.
+	for b := range 128 {
+		check(string(rune(b)))
+		check("abc" + string(rune(b)) + "xyz")
+	}
+
+	// Reserved device names in every casing, with suffixes, extensions, and
+	// dots: the accepted set has to exclude every one of them.
+	reserved := []string{
+		"CON", "PRN", "AUX", "NUL",
+		"CLOCK$", "CONFIG$", "SCREEN$", "$IDLE$",
+		"$Mft", "$MftMirr", "$LogFile", "$Volume", "$AttrDef", "$Bitmap",
+		"$Boot", "$BadClus", "$Secure", "$Upcase", "$Extend", "$Quota",
+		"$ObjId", "$Reparse", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
+	}
+	for i := range 10 {
+		reserved = append(reserved, fmt.Sprintf("COM%d", i), fmt.Sprintf("LPT%d", i))
+	}
+	for _, base := range reserved {
+		variants := []string{base, strings.ToLower(base), strings.ToUpper(base)}
+		if len(base) > 1 {
+			variants = append(variants, strings.ToLower(base[:1])+strings.ToUpper(base[1:]))
+		}
+		for _, variant := range variants {
+			check(variant)
+			for _, affix := range []string{" ", ".", "..", ".txt", " .txt", "-1", "_", "x", "1234"} {
+				check(variant + affix)
+				check(affix + variant)
+			}
+		}
+	}
+
+	// Leading and trailing dots, spaces, and dashes around clean cores.
+	for _, core := range []string{"skill", "MY_SKILL", "agent-007", "a1234"} {
+		for _, affix := range []string{"", ".", "..", " ", "  ", "-", "--", ".-", " -. "} {
+			check(affix + core)
+			check(core + affix)
+			check(affix + core + affix)
+		}
+	}
+
+	// Non-ASCII and invalid UTF-8: Clean rewrites or replaces both.
+	for _, s := range []string{
+		"café-skill", "日本語skill", "skill-✗", strings.Repeat("é", 20),
+		"\xff\xfe-skill", "skill\x00", "ＳＫＩＬＬ", "Ⅻ-skill", "skill\u00a0",
+	} {
+		check(s)
+	}
+
+	// Exact boundary expectations, so a predicate that silently widens or
+	// narrows fails instead of only losing (or gaining) speed.
+	for _, tc := range []struct {
+		input string
+		fast  bool
+	}{
+		{"abcd", false},
+		{"abcde", true},
+		{strings.Repeat("a", 255), true},
+		{strings.Repeat("a", 256), false},
+		{"CON", false},
+		{"CON_", false},
+		{"clock$", false},
+		{"task.v1", false},
+		{"café", false},
+		{"MY_SKILL", true},
+	} {
+		if got := isTriviallyCleanPortableName(tc.input); got != tc.fast {
+			t.Errorf("isTriviallyCleanPortableName(%q) = %v, want %v", tc.input, got, tc.fast)
+		}
 	}
 }
 

@@ -728,17 +728,19 @@ func linkPath(src, dst string, kind ResourceKind) error {
 //     to .sage-backup, linking to the new local path, and retaining the backup
 //     until caller commits. Rollback restores the prior symlink.
 func syncLocalResource(agentsDir string, kind ResourceKind, r Resource, tracker ...*skillManifestCollisionTracker) ([]installTxn, error) {
-	return syncLocalResourceContext(context.Background(), agentsDir, kind, r, os.Stderr, tracker...)
+	return syncLocalResourceContext(context.Background(), agentsDir, kind, r, os.Stderr, nil, tracker...)
 }
 
-func syncLocalResourceContext(ctx context.Context, agentsDir string, kind ResourceKind, r Resource, errOut io.Writer, tracker ...*skillManifestCollisionTracker) ([]installTxn, error) {
+// syncLocalResourceContext installs one locally-sourced resource. localPaths
+// may be nil, in which case r.LocalPath is resolved fresh.
+func syncLocalResourceContext(ctx context.Context, agentsDir string, kind ResourceKind, r Resource, errOut io.Writer, localPaths map[string]string, tracker ...*skillManifestCollisionTracker) ([]installTxn, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	resolvedLocal, err := resolveLocalPath(r.LocalPath)
+	resolvedLocal, err := resolveLocalPathCached(r.LocalPath, localPaths)
 	if err != nil {
 		return nil, fmt.Errorf("local source %q: %w", r.LocalPath, err)
 	}

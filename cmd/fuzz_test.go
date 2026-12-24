@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/pathologize"
 )
 
 func FuzzParseSkillFrontmatter(f *testing.F) {
@@ -96,5 +98,30 @@ func FuzzParseImportSources(f *testing.F) {
 			return
 		}
 		_, _ = parseImportSources(data)
+	})
+}
+
+// FuzzIsTriviallyCleanPortableName enforces the same invariant as
+// TestIsTriviallyCleanPortableNameParity: an accepted name is one that
+// pathologize.Clean returns unchanged.
+func FuzzIsTriviallyCleanPortableName(f *testing.F) {
+	for _, seed := range []string{
+		"", "a", "abcd", "abcde", "MY_SKILL", "agent-007", "CON", "CON_",
+		"com1", "COM1x", "clock$", " task", "task.", "task ", "café",
+		"日本", strings.Repeat("a", 255), strings.Repeat("a", 256),
+		strings.Repeat("-", 40), "\xff\xfe-skill", "COM¹",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if len(s) > 4096 {
+			return // bound the sanitizer cost per exec; the invariant holds at every length
+		}
+		if !isTriviallyCleanPortableName(s) {
+			return
+		}
+		if got := pathologize.Clean(s); got != s {
+			t.Fatalf("isTriviallyCleanPortableName(%q) = true, but pathologize.Clean gives %q", s, got)
+		}
 	})
 }

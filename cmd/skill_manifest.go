@@ -266,6 +266,8 @@ func parseSkillManifestName(frontmatter string) (string, int, yaml.Style, error)
 			return "", 0, 0, fmt.Errorf("skill manifest name line %d is out of range", keyNode.Line)
 		}
 		line := strings.TrimRight(lines[keyNode.Line-1], "\r")
+		// The raw line must itself parse to the same name: a multi-line plain
+		// scalar folds into one value that the line-level rewrite cannot edit.
 		var singleDoc yaml.Node
 		if err := yaml.Unmarshal([]byte(line), &singleDoc); err != nil {
 			return "", 0, 0, fmt.Errorf("skill manifest name must be a single-line scalar")
@@ -413,6 +415,10 @@ func hasSkillManifest(skillDir string) (bool, error) {
 }
 
 func readSkillManifest(skillDir string) ([]byte, string, error) {
+	// os.ReadDir is the only portable source of the entry's on-disk spelling:
+	// a case-folding mount (SMB, vfat, ext4 casefold) answers any case variant
+	// of a probe, so probing names would report casing that is not on disk and
+	// the callers' relative-path math would then miss the walked entry.
 	entries, err := os.ReadDir(skillDir)
 	if err != nil {
 		return nil, "", fmt.Errorf("reading %s: %w", skillDir, err)

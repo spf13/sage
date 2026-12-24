@@ -132,10 +132,10 @@ func resolveLocalPath(raw string) (string, error) {
 	}
 
 	sub, hasCodePrefix := extractCodeSubpath(raw)
-	if !hasCodePrefix {
+	if !hasCodePrefix && expandedEnv != raw {
 		sub, hasCodePrefix = extractCodeSubpath(expandedEnv)
 	}
-	if !hasCodePrefix {
+	if !hasCodePrefix && expanded != expandedEnv && expanded != raw {
 		sub, hasCodePrefix = extractCodeSubpath(expanded)
 	}
 
@@ -157,6 +157,24 @@ func resolveLocalPath(raw string) (string, error) {
 		}
 	}
 	return expanded, nil
+}
+
+// resolveLocalPathCached resolves raw via resolveLocalPath, memoizing
+// successes in cache for one command pass. Pass nil to bypass memoization.
+func resolveLocalPathCached(raw string, cache map[string]string) (string, error) {
+	if cache != nil {
+		if resolved, ok := cache[raw]; ok {
+			return resolved, nil
+		}
+	}
+	resolved, err := resolveLocalPath(raw)
+	if err != nil {
+		return "", err
+	}
+	if cache != nil {
+		cache[raw] = resolved
+	}
+	return resolved, nil
 }
 
 // portableLocalPath normalizes any path inside a candidate or known code root

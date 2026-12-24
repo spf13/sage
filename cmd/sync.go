@@ -479,7 +479,7 @@ func runSync(ctx context.Context, root *rootOptions, args []string, preview, pre
 				return err
 			}
 			root.infof("  Linking %s %q ...\n", e.kind, e.res.Name)
-			txns, err := syncLocalResourceContext(ctx, syncTargetDir, e.kind, e.res, root.stderr(), tracker)
+			txns, err := syncLocalResourceContext(ctx, syncTargetDir, e.kind, e.res, root.stderr(), nil, tracker)
 			if err != nil {
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					_ = rollbackAll(txns)
@@ -598,7 +598,7 @@ func runSync(ctx context.Context, root *rootOptions, args []string, preview, pre
 				_, _ = cfg.RemoveResource(b.Kind, name)
 			}
 			root.infof("  New %s %q found, linking ...\n", b.Kind, name)
-			txns, err := syncLocalResourceContext(ctx, syncTargetDir, b.Kind, r, root.stderr(), tracker)
+			txns, err := syncLocalResourceContext(ctx, syncTargetDir, b.Kind, r, root.stderr(), nil, tracker)
 			if err != nil {
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					_ = rollbackAll(txns)

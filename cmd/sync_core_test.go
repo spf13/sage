@@ -344,6 +344,54 @@ func TestInstallLocalBatchPreservesPreviouslyTrackedOnMidBatchFailure(t *testing
 	}
 }
 
+func TestInstallLocalBatchLastSyncedAtNoOpAndUpdate(t *testing.T) {
+	agents := setupTestAgentsDir(t)
+	srcDir := t.TempDir()
+	mkFile(t, srcDir, "alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\n")
+	mkFile(t, srcDir, "beta/SKILL.md", "---\nname: beta\ndescription: beta\n---\n")
+
+	const initialSync = "2020-01-02T03:04:05Z"
+	stored := Resource{Name: "alpha", LocalPath: srcDir, Path: "alpha", Profiles: []string{"core"}}
+	cfg := &Config{
+		SchemaVersion: CurrentSchemaVersion,
+		LastSyncedAt:  initialSync,
+		Skills:        []Resource{stored},
+	}
+	if err := cfg.Save(agents); err != nil {
+		t.Fatal(err)
+	}
+
+	root := &rootOptions{agentsDir: agents, quiet: true}
+	// Re-adding alpha with empty Profiles must inherit stored Profiles and NOT bump last_synced_at.
+	noopBatch := []batchItem{{Kind: KindSkill, Resource: Resource{Name: "alpha", LocalPath: srcDir, Path: "alpha"}}}
+	if err := installLocalBatch(t.Context(), root, cfg, noopBatch, newSkillManifestCollisionTracker()); err != nil {
+		t.Fatalf("no-op batch failed: %v", err)
+	}
+	afterNoOp, err := LoadConfig(agents)
+	if err != nil {
+		t.Fatalf("LoadConfig after no-op: %v", err)
+	}
+	if afterNoOp.LastSyncedAt != initialSync {
+		t.Fatalf("no-op re-add bumped LastSyncedAt: got %q, want %q", afterNoOp.LastSyncedAt, initialSync)
+	}
+
+	// Adding a new resource must bump LastSyncedAt to a non-empty RFC3339 timestamp.
+	addBatch := []batchItem{{Kind: KindSkill, Resource: Resource{Name: "beta", LocalPath: srcDir, Path: "beta"}}}
+	if err := installLocalBatch(t.Context(), root, cfg, addBatch, newSkillManifestCollisionTracker()); err != nil {
+		t.Fatalf("add batch failed: %v", err)
+	}
+	afterAdd, err := LoadConfig(agents)
+	if err != nil {
+		t.Fatalf("LoadConfig after add: %v", err)
+	}
+	if afterAdd.LastSyncedAt == initialSync || afterAdd.LastSyncedAt == "" {
+		t.Fatalf("add batch did not bump LastSyncedAt: got %q", afterAdd.LastSyncedAt)
+	}
+	if _, err := time.Parse(time.RFC3339, afterAdd.LastSyncedAt); err != nil {
+		t.Fatalf("LastSyncedAt %q is not RFC3339: %v", afterAdd.LastSyncedAt, err)
+	}
+}
+
 // TestSyncRemoteTimeoutSkipsStalledSource pins the per-source budget: a fetch
 // that never answers is cut off, reported, and skipped, and the sources that
 // come after it still sync in the same run.

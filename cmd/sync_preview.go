@@ -81,18 +81,7 @@ func (s syncPlanSummary) Drift() bool {
 // testSwapHook / testCopyFileHook convention used elsewhere in this package.
 var testPreviewClone func(ctx context.Context, repo, ref string) (string, error)
 
-func localPreviewSource(r Resource) (string, string, error) {
-	resolved, err := resolveLocalPath(r.LocalPath)
-	if err != nil {
-		return "", "", err
-	}
-	src := resolved
-	if r.Path != "" && r.Path != "." {
-		src = filepath.Join(resolved, filepath.FromSlash(r.Path))
-	}
-	return resolved, src, nil
-}
-
+// localPreviewStatus measures how the installed entry for src differs from it.
 func localPreviewStatus(agentsDir string, kind ResourceKind, r Resource, src string) (syncPlanStatus, error) {
 	if _, err := os.Stat(src); err != nil {
 		return "", fmt.Errorf("local source not found: %w", err)
@@ -105,6 +94,7 @@ func localPreviewStatus(agentsDir string, kind ResourceKind, r Resource, src str
 	if kind == KindMemory {
 		candidates = append(candidates, dest+".md")
 	}
+	cleanSrc := filepath.Clean(src)
 	for _, cand := range candidates {
 		fi, err := os.Lstat(cand)
 		if os.IsNotExist(err) {
@@ -121,19 +111,23 @@ func localPreviewStatus(agentsDir string, kind ResourceKind, r Resource, src str
 			}
 			return "", fmt.Errorf("destination exists as file or directory, not symlink: %s", cand)
 		}
+		target, rerr := os.Readlink(cand)
+		if rerr == nil && filepath.IsAbs(target) && target == src {
+			// src was already statted above; cand holds the exact same raw absolute path.
+			return syncPlanLive, nil
+		}
 		if _, err := os.Stat(cand); err != nil {
 			if os.IsNotExist(err) {
 				return "", fmt.Errorf("broken symlink at %s", cand)
 			}
 			return "", err
 		}
-		target, err := os.Readlink(cand)
-		if err == nil {
+		if rerr == nil {
 			absTarget := target
 			if !filepath.IsAbs(target) {
 				absTarget = filepath.Join(filepath.Dir(cand), target)
 			}
-			if filepath.Clean(absTarget) != filepath.Clean(src) {
+			if filepath.Clean(absTarget) != cleanSrc {
 				return syncPlanChanged, nil
 			}
 		}
@@ -211,6 +205,7 @@ func buildSyncPlanContext(ctx context.Context, agentsDir string, cfg *Config, fi
 	// and then adjusted for the derived active tree. One plan, two consumers.
 	installRoot := syncInstallRoot(agentsDir, cfg)
 	activationDrift := profileActivationDrift(agentsDir, cfg)
+	localPaths := make(map[string]string)
 
 	keep := func(r Resource) bool {
 		for _, f := range filters {
@@ -236,11 +231,15 @@ func buildSyncPlanContext(ctx context.Context, agentsDir string, cfg *Config, fi
 				continue
 			}
 			if r.LocalPath != "" {
-				_, src, rerr := localPreviewSource(r)
+				resolved, rerr := resolveLocalPathCached(r.LocalPath, localPaths)
 				if rerr != nil {
 					entries = append(entries, syncPlanEntry{Kind: kind, Name: r.Name, Source: r.LocalPath, Err: rerr})
 					summary.Failed++
 					continue
+				}
+				src := resolved
+				if r.Path != "" && r.Path != "." {
+					src = filepath.Join(resolved, filepath.FromSlash(r.Path))
 				}
 				status, serr := localPreviewStatus(installRoot, kind, r, src)
 				if serr != nil {

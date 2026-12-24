@@ -492,10 +492,11 @@ func validateBatch(cfg *Config, items []batchItem) error {
 	seenInBatch := make(map[string][]batchItem, len(items))
 	existingIdx := cfg.buildCollisionIndex()
 	for _, item := range items {
-		if _, err := validateResourceName(item.Resource.Name); err != nil {
+		validName, err := validateResourceName(item.Resource.Name)
+		if err != nil {
 			return err
 		}
-		key := canonicalResourceName(item.Resource.Name)
+		key := strings.ToLower(validName)
 		// Compare against every prior item sharing the key: a command between
 		// two same-name non-command items must not mask their collision.
 		for _, existing := range seenInBatch[key] {
@@ -524,9 +525,19 @@ func validateBatch(cfg *Config, items []batchItem) error {
 // rejected so neither side is written, while unrelated items still proceed.
 func partitionBatch(cfg *Config, items []batchItem) ([]batchItem, []error) {
 	keys := make([]string, len(items))
+	var validErrs []error
 	byKey := make(map[string][]int, len(items))
 	for i, item := range items {
-		k := canonicalResourceName(item.Resource.Name)
+		var k string
+		if validName, err := validateResourceName(item.Resource.Name); err == nil {
+			k = strings.ToLower(validName)
+		} else {
+			if validErrs == nil {
+				validErrs = make([]error, len(items))
+			}
+			validErrs[i] = err
+			k = canonicalResourceName(item.Resource.Name)
+		}
 		keys[i] = k
 		byKey[k] = append(byKey[k], i)
 	}
@@ -561,8 +572,8 @@ func partitionBatch(cfg *Config, items []batchItem) ([]batchItem, []error) {
 				item.Resource.Name, keys[i]))
 			continue
 		}
-		if _, err := validateResourceName(item.Resource.Name); err != nil {
-			errs = append(errs, err)
+		if validErrs != nil && validErrs[i] != nil {
+			errs = append(errs, validErrs[i])
 			continue
 		}
 		if existingIdx != nil {

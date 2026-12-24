@@ -65,9 +65,11 @@ func validateResourceName(name string) (string, error) {
 		return "", validationErrorf("invalid resource name %q: leading or trailing whitespace not allowed", name)
 	}
 
-	cleaned := pathologize.Clean(name)
-	if name != cleaned {
-		return "", validationErrorf("invalid resource name %q: not in portable clean form (would sanitize to %q)", name, cleaned)
+	if !isTriviallyCleanPortableName(name) {
+		cleaned := pathologize.Clean(name)
+		if name != cleaned {
+			return "", validationErrorf("invalid resource name %q: not in portable clean form (would sanitize to %q)", name, cleaned)
+		}
 	}
 
 	// These suffixes identify this package's in-flight transaction paths; a
@@ -81,9 +83,43 @@ func validateResourceName(name string) (string, error) {
 	return name, nil
 }
 
+// isTriviallyCleanPortableName reports whether name is guaranteed to pass
+// pathologize.Clean unchanged, keeping the common case off the sanitizer:
+// removing it makes BenchmarkValidateBatch400Skills and
+// BenchmarkPartitionBatch400Skills 2-3x slower. The guarantee is 5..255 bytes
+// of ASCII [A-Za-z0-9_-] only, against the pathologize release pinned in go.mod:
+//   - 5..255 bytes sits inside Clean's 255-byte window, so truncation — the one
+//     step that can expose trailing whitespace or dots — never runs.
+//   - The character set excludes every byte Clean strips (controls and
+//     \/:*?"<>|), every whitespace rune, and '.', so trimName and
+//     defuseReservedBase (which splits at the first '.') are no-ops.
+//   - No reserved device name is 5+ bytes of ASCII [A-Za-z0-9_-]: the
+//     ASCII-only entries (CON, PRN, AUX, NUL, COM0-9, LPT0-9) are 3-4 bytes,
+//     and every other entry carries '$' or a non-ASCII superscript.
+//
+// A pathologize upgrade can invalidate any of these:
+// TestIsTriviallyCleanPortableNameParity and FuzzIsTriviallyCleanPortableName
+// fail loudly when it does.
+func isTriviallyCleanPortableName(name string) bool {
+	if len(name) < 5 || len(name) > 255 {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // canonicalResourceName returns the lowercased portable clean form of name.
 // Used to detect when two names sanitize or case-fold to the same portable name.
 func canonicalResourceName(name string) string {
+	if isTriviallyCleanPortableName(name) {
+		return strings.ToLower(name)
+	}
 	return strings.ToLower(pathologize.Clean(name))
 }
 
@@ -107,8 +143,10 @@ func containedResourceDestination(root string, kind ResourceKind, name string) (
 	sub := subDir(kind)
 	expectedKindRoot := filepath.Join(cleanRoot, sub)
 
-	// Construct destination using pathologize.Join for containment.
-	dest := filepath.Clean(filepath.FromSlash(pathologize.Join(cleanRoot, sub, validName)))
+	// validName is already verified equal to pathologize.Clean(name) with no
+	// separators, and expectedKindRoot is a trusted root plus one kind directory,
+	// so filepath.Join matches pathologize.Join without re-running pathologize.Clean.
+	dest := filepath.Join(expectedKindRoot, validName)
 
 	// Verify lexical containment under expectedKindRoot
 	rel, err := filepath.Rel(expectedKindRoot, dest)
@@ -121,8 +159,10 @@ func containedResourceDestination(root string, kind ResourceKind, name string) (
 	// absolute path first (a relative --agents-dir such as ../shared/.agents is
 	// otherwise a hard failure).
 	secRoot := expectedKindRoot
-	if abs, absErr := filepath.Abs(expectedKindRoot); absErr == nil {
-		secRoot = abs
+	if !filepath.IsAbs(expectedKindRoot) {
+		if abs, absErr := filepath.Abs(expectedKindRoot); absErr == nil {
+			secRoot = abs
+		}
 	}
 	secDest, err := securejoin.SecureJoin(secRoot, validName)
 	if err != nil {

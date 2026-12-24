@@ -624,7 +624,7 @@ func TestSyncLocalResourceMirrorsAndRepairsInvalidSkill(t *testing.T) {
 		Name:      "design",
 		LocalPath: srcRoot,
 		Path:      "local-skill",
-	}, &errBuf)
+	}, &errBuf, nil)
 	if err != nil {
 		t.Fatalf("syncLocalResource: %v", err)
 	}
@@ -1752,4 +1752,103 @@ func captureStdout(t *testing.T, fn func()) string {
 		t.Fatalf("Close: %v", err)
 	}
 	return string(data)
+}
+
+// caseInsensitiveFS reports whether dir's filesystem folds ASCII case. Probed
+// empirically rather than from runtime.GOOS: case folding is a property of the
+// mounted filesystem (ext4 casefold, FUSE, and SMB mounts fold case on linux;
+// a case-sensitive APFS volume does not fold it on darwin).
+func caseInsensitiveFS(t *testing.T, dir string) bool {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "case-probe"), nil, 0o644); err != nil {
+		t.Fatalf("writing case probe in %q: %v", dir, err)
+	}
+	_, err := os.Lstat(filepath.Join(dir, "CASE-PROBE"))
+	if err == nil {
+		return true
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("probing case sensitivity in %q: %v", dir, err)
+	}
+	return false
+}
+
+func TestReadSkillManifestCaseAndTieBreakParity(t *testing.T) {
+	t.Run("standard SKILL.md preserves exact casing", func(t *testing.T) {
+		dir := t.TempDir()
+		wantPath := filepath.Join(dir, "SKILL.md")
+		wantData := []byte("---\nname: alpha\ndescription: alpha\n---\n")
+		if err := os.WriteFile(wantPath, wantData, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gotData, gotPath, err := readSkillManifest(dir)
+		if err != nil {
+			t.Fatalf("readSkillManifest: %v", err)
+		}
+		if gotPath != wantPath {
+			t.Fatalf("manifestPath = %q, want %q", gotPath, wantPath)
+		}
+		if string(gotData) != string(wantData) {
+			t.Fatalf("data = %q, want %q", gotData, wantData)
+		}
+	})
+
+	t.Run("SKILL.mD wins lexicographically over SKILL.md on case-sensitive fs", func(t *testing.T) {
+		dir := t.TempDir()
+		if caseInsensitiveFS(t, dir) {
+			t.Skip("case-insensitive filesystem cannot hold SKILL.mD and SKILL.md as distinct entries")
+		}
+		mDPath := filepath.Join(dir, "SKILL.mD")
+		mdPath := filepath.Join(dir, "SKILL.md")
+		if err := os.WriteFile(mDPath, []byte("from-mD"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(mdPath, []byte("from-md"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gotData, gotPath, err := readSkillManifest(dir)
+		if err != nil {
+			t.Fatalf("readSkillManifest: %v", err)
+		}
+		if gotPath != mDPath || string(gotData) != "from-mD" {
+			t.Fatalf("got (%q, %q), want (%q, %q)", gotPath, gotData, mDPath, "from-mD")
+		}
+	})
+
+	t.Run("non-directory skillDir reports error on skillDir", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := readSkillManifest(file)
+		if err == nil {
+			t.Fatal("expected error for non-directory skillDir, got nil")
+		}
+		wantPrefix := "reading " + file + ":"
+		if !strings.HasPrefix(err.Error(), wantPrefix) {
+			t.Fatalf("error = %q, want prefix %q", err.Error(), wantPrefix)
+		}
+	})
+
+	t.Run("broken symlink SKILL.MD shadows SKILL.md like ReadDir", func(t *testing.T) {
+		dir := t.TempDir()
+		if caseInsensitiveFS(t, dir) {
+			t.Skip("case-insensitive filesystem cannot hold SKILL.MD and SKILL.md as distinct entries")
+		}
+		// Write SKILL.md first: on a filesystem that folds case, creating the
+		// symlink second would fail with EEXIST instead of materializing its
+		// target through the sibling name.
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("valid"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		broken := filepath.Join(dir, "SKILL.MD")
+		if err := os.Symlink(filepath.Join(dir, "does-not-exist"), broken); err != nil {
+			t.Skipf("symlink creation not supported: %v", err)
+		}
+		if _, _, err := readSkillManifest(dir); err == nil {
+			t.Fatal("expected error for broken symlink SKILL.MD, got nil")
+		} else if wantPrefix := "reading " + broken + ":"; !strings.HasPrefix(err.Error(), wantPrefix) {
+			t.Fatalf("error = %q, want prefix %q", err.Error(), wantPrefix)
+		}
+	})
 }
